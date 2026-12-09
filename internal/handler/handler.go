@@ -1,0 +1,129 @@
+// Package handler is the presentation layer: routes, request parsing and
+// JSON responses. No business rules live here.
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+
+	"github.com/marcellof23/ai-listing-helper/internal/auth"
+	"github.com/marcellof23/ai-listing-helper/internal/listing"
+)
+
+const maxBody = 16 << 10 // 16 KB is plenty for a listing
+
+type api struct {
+	auth     *auth.Service
+	listings *listing.Service
+}
+
+// New wires the routes. static serves the web UI.
+func New(a *auth.Service, l *listing.Service, static http.Handler) http.Handler {
+	h := api{auth: a, listings: l}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", h.login)
+	mux.HandleFunc("POST /api/drafts", a.Require(h.draft))
+	mux.HandleFunc("GET /api/listings", a.Require(h.list))
+	mux.HandleFunc("POST /api/listings", a.Require(h.create))
+	mux.HandleFunc("PUT /api/listings/{id}", a.Require(h.update))
+	mux.Handle("/", static)
+	return mux
+}
+
+func (h api) login(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Username, Password string }
+	if !decode(w, r, &in) {
+		return
+	}
+	token, err := h.auth.Login(in.Username, in.Password)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": in.Username})
+}
+
+func (h api) draft(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Title, Condition string }
+	if !decode(w, r, &in) {
+		return
+	}
+	d, err := h.listings.Draft(r.Context(), in.Title, in.Condition)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (h api) list(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.listings.List(auth.User(r.Context())))
+}
+
+func (h api) create(w http.ResponseWriter, r *http.Request) {
+	var in listing.Listing
+	if !decode(w, r, &in) {
+		return
+	}
+	l, err := h.listings.Save(auth.User(r.Context()), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, l)
+}
+
+func (h api) update(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, listing.ErrNotFound)
+		return
+	}
+	var in listing.Listing
+	if !decode(w, r, &in) {
+		return
+	}
+	l, err := h.listings.Update(auth.User(r.Context()), id, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+// decode reads a size-limited JSON body; it writes a 400 and returns false on failure.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request body must be valid JSON"})
+		return false
+	}
+	return true
+}
+
+// writeErr maps business errors to HTTP status codes. Unknown errors become a
+// generic 500 so internal details never reach the user.
+func writeErr(w http.ResponseWriter, err error) {
+	var ve listing.ValidationError
+	switch {
+	case errors.As(err, &ve):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": ve.Msg})
+	case errors.Is(err, auth.ErrBadCredentials):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	case errors.Is(err, listing.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+	case errors.Is(err, listing.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	default:
+		log.Printf("internal error: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "something went wrong"})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}

@@ -1,0 +1,5 @@
+# Secrets: real values live here, never in git.
+.env
+
+# Build output
+/ai-listing-helper
