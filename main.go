@@ -45,8 +45,11 @@ func main() {
 		// The API key is read from ANTHROPIC_API_KEY by the SDK. It never
 		// leaves the server and is never logged.
 		gen = llm.NewAnthropic(envOr("LLM_MODEL", "claude-opus-5-5"))
+	case "gemini":
+		// Reads GEMINI_API_KEY from the environment.
+		gen = llm.NewGemini(envOr("GEMINI_MODEL", "gemini-3.5-flash-lite"))
 	default:
-		log.Fatalf("unknown LLM_PROVIDER %q (use mock or anthropic)", provider)
+		log.Fatalf("unknown LLM_PROVIDER %q (use mock, anthropic or gemini)", provider)
 	}
 
 	timeoutMS, err := strconv.Atoi(envOr("LLM_TIMEOUT_MS", "10000"))

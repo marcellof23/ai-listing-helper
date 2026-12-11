@@ -65,3 +65,15 @@ Content-Type: application/json
     {"role": "user", "content": "<item>\ntitle: Sony WH-1000XM4 headphones\ncondition: good\n</item>"}
   ]
 }
+
+### 9. Calling Gemini directly (what internal/llm/gemini.go does for us)
+# Needs a real GEMINI_API_KEY in .env. The key goes in a header, not the URL.
+POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent
+x-goog-api-key: {{$dotenv GEMINI_API_KEY}}
+Content-Type: application/json
+
+{
+  "systemInstruction": {"parts": [{"text": "You write short, honest second-hand marketplace listing descriptions. Reply with only a JSON object: {\"description\": \"...\", \"category\": \"...\"}"}]},
+  "contents": [{"role": "user", "parts": [{"text": "<item>\ntitle: Sony WH-1000XM4 headphones\ncondition: good\n</item>"}]}],
+  "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 1024}
+}

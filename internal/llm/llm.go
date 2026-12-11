@@ -40,6 +40,21 @@ func userPrompt(r Request) string {
 	return fmt.Sprintf("<item>\ntitle: %s\ncondition: %s\n</item>", r.Title, r.Condition)
 }
 
+// statusKind names an HTTP error status for the logs (the failure table on
+// slide 14). Every provider uses the same codes for the same problems.
+func statusKind(code int) string {
+	switch {
+	case code == 401 || code == 403:
+		return fmt.Sprintf("%d key missing or invalid, check config", code)
+	case code == 429:
+		return "429 rate limited"
+	case code >= 500:
+		return fmt.Sprintf("%d provider error", code)
+	default:
+		return fmt.Sprintf("%d bad request", code) // Gemini also uses 400 for an invalid key
+	}
+}
+
 // parseSuggestion pulls the JSON object out of the model's text. Models
 // sometimes wrap JSON in prose or code fences, so don't assume a clean reply.
 func parseSuggestion(text string) (Suggestion, error) {

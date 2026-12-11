@@ -58,16 +58,7 @@ func describe(err error) error {
 	}
 	var apiErr *anthropic.Error
 	if errors.As(err, &apiErr) {
-		switch code := apiErr.StatusCode; {
-		case code == 401 || code == 403:
-			return fmt.Errorf("llm: %d key missing or invalid, check config: %w", code, err)
-		case code == 429:
-			return fmt.Errorf("llm: 429 rate limited: %w", err)
-		case code >= 500:
-			return fmt.Errorf("llm: %d provider error: %w", code, err)
-		default:
-			return fmt.Errorf("llm: %d bad request: %w", code, err)
-		}
+		return fmt.Errorf("llm: %s: %w", statusKind(apiErr.StatusCode), err)
 	}
 	return fmt.Errorf("llm: network error: %w", err)
 }
