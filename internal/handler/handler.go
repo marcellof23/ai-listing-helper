@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 
 	"github.com/marcellof23/ai-listing-helper/internal/auth"
 	"github.com/marcellof23/ai-listing-helper/internal/listing"
+	"github.com/marcellof23/ai-listing-helper/internal/ratelimit"
 )
 
 const maxBody = 16 << 10 // 16 KB is plenty for a listing
@@ -18,14 +20,16 @@ const maxBody = 16 << 10 // 16 KB is plenty for a listing
 type api struct {
 	auth     *auth.Service
 	listings *listing.Service
+	drafts   *ratelimit.Limiter
 }
 
-// New wires the routes. static serves the web UI.
-func New(a *auth.Service, l *listing.Service, static http.Handler) http.Handler {
-	h := api{auth: a, listings: l}
+// New wires the routes. static serves the web UI. drafts caps AI drafts per
+// user, so one user (or a script) can't burn the whole AI quota and budget.
+func New(a *auth.Service, l *listing.Service, drafts *ratelimit.Limiter, static http.Handler) http.Handler {
+	h := api{auth: a, listings: l, drafts: drafts}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", h.login)
-	mux.HandleFunc("POST /api/drafts", a.Require(h.draft))
+	mux.HandleFunc("POST /api/drafts", a.Require(h.limitDrafts(h.draft)))
 	mux.HandleFunc("GET /api/listings", a.Require(h.list))
 	mux.HandleFunc("POST /api/listings", a.Require(h.create))
 	mux.HandleFunc("PUT /api/listings/{id}", a.Require(h.update))
@@ -44,6 +48,24 @@ func (h api) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": in.Username})
+}
+
+// limitDrafts answers 429 before the AI is called once a user has used up
+// their drafts for this minute. It runs after auth, so the key is the user.
+func (h api) limitDrafts(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user := auth.User(r.Context())
+		if ok, wait := h.drafts.Allow(user); !ok {
+			secs := int(math.Ceil(wait.Seconds()))
+			log.Printf("rate limit: %s has no drafts left, retry in %ds", user, secs)
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": "Too many drafts. Try again in " + strconv.Itoa(secs) + " seconds.",
+			})
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (h api) draft(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,18 @@ Content-Type: application/json
 
 {"title": "Sony WH-1000XM4 headphones", "condition": "good"}
 
+### 2b. Too many requests: our own limit (429). Click "Send Request" 6 times quickly.
+# Each user gets DRAFTS_PER_MINUTE drafts (default 5). The 6th gets 429 with a
+# Retry-After header, and the AI is never called, so it costs nothing.
+# For the provider's limit instead, restart with MOCK_BEHAVIOR=rate-limited: the mock
+# allows 2 calls per 10 seconds, so the 3rd click gets the basic draft, and the server
+# log says "429 rate limited".
+POST {{base}}/api/drafts
+Authorization: Bearer {{login.response.body.token}}
+Content-Type: application/json
+
+{"title": "Nintendo Switch", "condition": "like_new"}
+
 ### 3a. Prompt injection: blocked by the input guardrail (400), the AI is never called
 POST {{base}}/api/drafts
 Authorization: Bearer {{login.response.body.token}}

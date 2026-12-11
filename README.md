@@ -56,6 +56,7 @@ Set `MOCK_BEHAVIOR` in `.env` and restart:
 | `error` | Provider returns a 5xx-style error | "Basic draft" (fallback) |
 | `bad-output` | Model replies with text instead of JSON | "Basic draft" (fallback) |
 | `injected` | Model "fell for" a prompt injection: valid JSON, but a pirate poem with a link | "Basic draft" (fallback) |
+| `rate-limited` | The API key's quota is 2 calls per 10 seconds; after that the provider answers 429 | "Basic draft" (fallback) |
 
 The server log says why it fell back. The user never sees the raw error.
 
@@ -87,6 +88,25 @@ Example titles to try (`requests.http` requests 3a to 3e):
 
 More examples, and titles that must *not* be blocked (like `Sound system: Bose speakers`), are in `internal/listing/guardrail_test.go`.
 
+## Too many requests demo
+
+There are two different limits, and the app handles each one differently:
+
+| Limit | Who sets it | What happens | What the user sees |
+|---|---|---|---|
+| Ours: `DRAFTS_PER_MINUTE` per user (default 5) | Us, in `internal/handler` | 429 with `Retry-After`, before the AI is called | "Too many drafts. Try again in N seconds." |
+| The provider's quota for our API key | Claude or Gemini (`MOCK_BEHAVIOR=rate-limited` fakes it) | The provider answers 429 | "Basic draft" (fallback) |
+
+Our limit protects the provider's quota: without it, one user or one script can use up the quota for everyone and run up the bill.
+
+To fire 8 drafts at once from a terminal (replace `TOKEN` with the token from the login response):
+
+```bash
+for i in $(seq 8); do curl -s -o /dev/null -w "%{http_code}\n" -X POST localhost:8080/api/drafts -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d '{"title":"Nintendo Switch","condition":"good"}' & done; wait
+```
+
+You get five `200` and three `429`. Run it as `bob` too: each user has a separate limit.
+
 ## How it is organized
 
 ```
@@ -95,6 +115,7 @@ internal/handler/       presentation: HTTP routes, JSON in/out, status codes
 internal/listing/       business logic: validation, AI call + fallback, ownership
 internal/llm/           external clients: mock, Claude and Gemini, the only code that talks to an AI provider
 internal/auth/          login and session tokens
+internal/ratelimit/     counts requests per key, for the per-user draft limit
 web/index.html          UI with loading, success, error and fallback states
 requests.http           ready-made requests for the VS Code REST Client extension
 ```
@@ -107,7 +128,8 @@ browser ──> handler ──> listing.Service ──> llm client ──> AI pr
               │              ├─ validates the title and condition first
               │              ├─ AI fails or times out? use the fallback draft
               │              └─ checks the AI output before trusting it
-              └─ requires a valid Bearer token
+              ├─ requires a valid Bearer token
+              └─ too many drafts this minute? 429, the AI is not called
 ```
 
 ## What to look at
@@ -123,6 +145,7 @@ browser ──> handler ──> listing.Service ──> llm client ──> AI pr
 | Timeouts and error handling | `Service.Draft`, `statusKind` in `internal/llm/llm.go`, and each provider's `Suggest` |
 | Swapping providers | `LLM_PROVIDER` in `main.go`; compare `anthropic.go` (SDK) with `gemini.go` (raw HTTP) |
 | Fallback | `internal/listing/fallback.go` |
+| Rate limiting (429) | `limitDrafts` in `internal/handler/handler.go`, `internal/ratelimit/` |
 | UI states | `web/index.html` |
 
 ## Tests
@@ -140,3 +163,4 @@ These keep the demo small. A real app would change them:
 - Passwords are compared in plain text from `.env`. Store password hashes (bcrypt or argon2) instead.
 - Sessions and listings live in memory and are lost on restart. Use a database.
 - The fallback picks the category from simple keywords.
+- The rate limit counts in memory, per server. With more than one server, keep the counts in a shared store (Redis) or let the API gateway do it.

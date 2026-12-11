@@ -3,10 +3,11 @@
 //
 // Layers (see slide 4):
 //
-//	internal/handler  presentation: HTTP routes, parsing, JSON responses
-//	internal/listing  business logic: validation, AI call, fallback, ownership
-//	internal/llm      external client: talks to the AI provider (or a mock)
-//	internal/auth     login + session tokens
+//	internal/handler    presentation: HTTP routes, parsing, JSON responses
+//	internal/listing    business logic: validation, AI call, fallback, ownership
+//	internal/llm        external client: talks to the AI provider (or a mock)
+//	internal/auth       login + session tokens
+//	internal/ratelimit  counts requests per user (429 when there are too many)
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"github.com/marcellof23/ai-listing-helper/internal/handler"
 	"github.com/marcellof23/ai-listing-helper/internal/listing"
 	"github.com/marcellof23/ai-listing-helper/internal/llm"
+	"github.com/marcellof23/ai-listing-helper/internal/ratelimit"
 )
 
 //go:embed web
@@ -57,11 +59,16 @@ func main() {
 		log.Fatalf("LLM_TIMEOUT_MS must be a number: %v", err)
 	}
 
+	perMinute, err := strconv.Atoi(envOr("DRAFTS_PER_MINUTE", "5"))
+	if err != nil || perMinute < 1 {
+		log.Fatalf("DRAFTS_PER_MINUTE must be a positive number, got %q", os.Getenv("DRAFTS_PER_MINUTE"))
+	}
+
 	authSvc := auth.NewService(map[string]string{"alice": password, "bob": password}, 8*time.Hour)
 	listings := listing.NewService(gen, time.Duration(timeoutMS)*time.Millisecond)
 
 	static, _ := fs.Sub(webFS, "web")
-	mux := handler.New(authSvc, listings, http.FileServerFS(static))
+	mux := handler.New(authSvc, listings, ratelimit.New(perMinute, time.Minute), http.FileServerFS(static))
 
 	addr := envOr("ADDR", "localhost:8080")
 	log.Printf("listening on http://%s (LLM_PROVIDER=%s)", addr, envOr("LLM_PROVIDER", "mock"))
