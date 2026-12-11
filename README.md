@@ -88,6 +88,26 @@ Example titles to try (`requests.http` requests 3a to 3e):
 
 More examples, and titles that must *not* be blocked (like `Sound system: Bose speakers`), are in `internal/listing/guardrail_test.go`.
 
+## Session cookie demo
+
+Login sets one cookie, and the server keeps the session behind it:
+
+```
+Set-Cookie: session=<64 random hex characters>; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax
+```
+
+| Attribute | Why |
+|---|---|
+| Random value, nothing else | The cookie holds no user name or role, so there is nothing to read or change. The server looks the session up. |
+| `HttpOnly` | Page JavaScript can't read it, so an XSS bug can't steal the session. Check: `document.cookie` in DevTools is empty. |
+| `SameSite=Lax` | The browser doesn't send it on POSTs from other sites, which blocks most CSRF. |
+| `Max-Age` | The session ends after 8 hours, also on the server. |
+| `Secure` | Added when the request came over HTTPS, so the cookie never travels in plain text. It is left off on `http://localhost`. |
+
+To show it in the browser: log in, open DevTools, go to Application, then Cookies, and point at the HttpOnly column. Reload the page: you stay logged in. Click Log out: the server deletes the session, so a copy of the old cookie gets 401 (requests 7b and 7c in `requests.http`).
+
+Because the browser sends cookies by itself, the server also rejects cross-origin POST, PUT and DELETE (`http.NewCrossOriginProtection`, Go 1.25).
+
 ## Too many requests demo
 
 There are two different limits, and the app handles each one differently:
@@ -99,10 +119,14 @@ There are two different limits, and the app handles each one differently:
 
 Our limit protects the provider's quota: without it, one user or one script can use up the quota for everyone and run up the bill.
 
-To fire 8 drafts at once from a terminal (replace `TOKEN` with the token from the login response):
+To fire 8 drafts at once from a terminal, log in with curl first so it saves the session cookie in a file (use your `DEMO_PASSWORD`):
 
 ```bash
-for i in $(seq 8); do curl -s -o /dev/null -w "%{http_code}\n" -X POST localhost:8080/api/drafts -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d '{"title":"Nintendo Switch","condition":"good"}' & done; wait
+curl -s -c /tmp/alice.txt localhost:8080/api/login -H "Content-Type: application/json" -d '{"username":"alice","password":"change-me"}'
+```
+
+```bash
+for i in $(seq 8); do curl -s -o /dev/null -w "%{http_code}\n" -b /tmp/alice.txt -X POST localhost:8080/api/drafts -H "Content-Type: application/json" -d '{"title":"Nintendo Switch","condition":"good"}' & done; wait
 ```
 
 You get five `200` and three `429`. Run it as `bob` too: each user has a separate limit.
@@ -114,7 +138,7 @@ main.go                 wiring: reads .env, picks the AI client, starts the serv
 internal/handler/       presentation: HTTP routes, JSON in/out, status codes
 internal/listing/       business logic: validation, AI call + fallback, ownership
 internal/llm/           external clients: mock, Claude and Gemini, the only code that talks to an AI provider
-internal/auth/          login and session tokens
+internal/auth/          login, session cookie, logout
 internal/ratelimit/     counts requests per key, for the per-user draft limit
 web/index.html          UI with loading, success, error and fallback states
 requests.http           ready-made requests for the VS Code REST Client extension
@@ -128,7 +152,7 @@ browser ──> handler ──> listing.Service ──> llm client ──> AI pr
               │              ├─ validates the title and condition first
               │              ├─ AI fails or times out? use the fallback draft
               │              └─ checks the AI output before trusting it
-              ├─ requires a valid Bearer token
+              ├─ requires a valid session cookie
               └─ too many drafts this minute? 429, the AI is not called
 ```
 
@@ -137,7 +161,8 @@ browser ──> handler ──> listing.Service ──> llm client ──> AI pr
 | Topic | Where |
 |---|---|
 | The AI client lives in its own module | `internal/llm/` and the `Generator` interface in `internal/listing/service.go` |
-| Login flow and session tokens | `internal/auth/auth.go` |
+| Login flow and the session cookie | `internal/auth/auth.go`, `login` in `internal/handler/handler.go` |
+| CSRF protection | `SameSite` in `SetCookie`, `http.NewCrossOriginProtection` in `handler.New` |
 | Authorization (only the owner can edit) | `Service.Update` in `internal/listing/service.go` |
 | Input validation | `validateTitle` in `internal/listing/service.go` |
 | Prompt injection guardrails | `internal/listing/guardrail.go`, plus `systemPrompt` in `internal/llm/llm.go` |

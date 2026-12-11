@@ -29,12 +29,18 @@ func New(a *auth.Service, l *listing.Service, drafts *ratelimit.Limiter, static 
 	h := api{auth: a, listings: l, drafts: drafts}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", h.login)
+	mux.HandleFunc("POST /api/logout", h.logout)
+	mux.HandleFunc("GET /api/me", a.Require(h.me))
 	mux.HandleFunc("POST /api/drafts", a.Require(h.limitDrafts(h.draft)))
 	mux.HandleFunc("GET /api/listings", a.Require(h.list))
 	mux.HandleFunc("POST /api/listings", a.Require(h.create))
 	mux.HandleFunc("PUT /api/listings/{id}", a.Require(h.update))
 	mux.Handle("/", static)
-	return mux
+	// The browser sends the session cookie automatically, so another site
+	// could try to make it send a POST for us (CSRF). SameSite on the cookie
+	// stops most of that; this also rejects cross-origin POST/PUT/DELETE
+	// using the browser's Sec-Fetch-Site and Origin headers.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (h api) login(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +53,20 @@ func (h api) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": in.Username})
+	// The token goes only in the HttpOnly cookie, never in the body, so page
+	// JavaScript never holds it.
+	h.auth.SetCookie(w, r, token)
+	writeJSON(w, http.StatusOK, map[string]string{"user": in.Username})
+}
+
+func (h api) logout(w http.ResponseWriter, r *http.Request) {
+	h.auth.Logout(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// me tells the page who is logged in, so a reload keeps you logged in.
+func (h api) me(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"user": auth.User(r.Context())})
 }
 
 // limitDrafts answers 429 before the AI is called once a user has used up

@@ -17,6 +17,7 @@
   button { margin-top: 14px; padding: 9px 16px; font: inherit; font-weight: 600; border: 0; border-radius: 8px; background: var(--teal); color: #fff; cursor: pointer; }
   button:disabled { opacity: .6; cursor: wait; }
   button.secondary { background: var(--gray); }
+  #logout { margin: 0 0 0 8px; padding: 4px 10px; }
   .status { margin-top: 12px; padding: 10px 12px; border-radius: 8px; }
   .status.loading { background: var(--light); }
   .status.ai { background: #dff3f2; }
@@ -29,7 +30,7 @@
 </style>
 </head>
 <body>
-<header><strong>AI Listing Helper</strong><span id="who"></span></header>
+<header><strong>AI Listing Helper</strong><span><span id="who"></span> <button id="logout" class="secondary" hidden>Log out</button></span></header>
 <main>
   <section id="login-box">
     <h2>Log in</h2>
@@ -85,20 +86,24 @@
 <script>
 const CATEGORIES = ["electronics", "fashion", "home", "books", "toys", "sports", "other"];
 const $ = (id) => document.getElementById(id);
-let token = null;
 
 $("category").innerHTML = CATEGORIES.map(c => `<option>${c}</option>`).join("");
 
 // One place that calls the backend. The browser never sees the AI API key:
-// it only talks to our own server.
+// it only talks to our own server. It never sees the session token either:
+// the browser sends the HttpOnly cookie by itself.
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
-    headers: { "Content-Type": "application/json", ...(token && { Authorization: "Bearer " + token }) },
+    headers: { "Content-Type": "application/json" },
     body: body && JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "Request failed (" + res.status + ")");
+  if (!res.ok) {
+    const err = new Error(data.error || "Request failed (" + res.status + ")");
+    err.retryAfter = Number(res.headers.get("Retry-After")) || 0;   // set on 429
+    throw err;
+  }
   return data;
 }
 
@@ -112,15 +117,27 @@ $("login").onsubmit = async (e) => {
   e.preventDefault();
   try {
     const r = await api("POST", "/api/login", { username: $("username").value, password: $("password").value });
-    token = r.token;
-    $("who").textContent = "Logged in as " + r.user;
-    $("login-box").hidden = true;
-    $("app").hidden = false;
-    loadMine();
+    loggedIn(r.user);
   } catch (err) {
     show($("login-status"), "error", err.message);
   }
 };
+
+function loggedIn(user) {
+  $("who").textContent = "Logged in as " + user;
+  $("logout").hidden = false;
+  $("login-box").hidden = true;
+  $("app").hidden = false;
+  loadMine();
+}
+
+$("logout").onclick = async () => {
+  await api("POST", "/api/logout");
+  location.reload();
+};
+
+// Still have a valid cookie from before? Then a page reload keeps you logged in.
+api("GET", "/api/me").then(r => loggedIn(r.user), () => {});
 
 $("draft").onsubmit = async (e) => {
   e.preventDefault();
@@ -141,12 +158,25 @@ $("draft").onsubmit = async (e) => {
       status.innerHTML = '<span class="badge fallback">Basic draft</span> ';
       status.append(d.note);
     }
+    $("gen").disabled = false;
   } catch (err) {
+    if (err.retryAfter) return countdown(status, err.retryAfter);                       // rate limited
     show(status, "error", err.message + " Please try again.");                         // error state
-  } finally {
     $("gen").disabled = false;
   }
 };
+
+// Too many drafts: count the server's Retry-After down, then let the user try again.
+function countdown(status, secs) {
+  $("gen").disabled = true;
+  if (secs <= 0) {
+    show(status, "ai", "You can generate a draft again.");
+    $("gen").disabled = false;
+    return;
+  }
+  show(status, "error", `Too many drafts. Try again in ${secs} second${secs === 1 ? "" : "s"}.`);
+  setTimeout(() => countdown(status, secs - 1), 1000);
+}
 
 $("save").onsubmit = async (e) => {
   e.preventDefault();

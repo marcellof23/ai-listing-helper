@@ -1,4 +1,9 @@
-// Package auth handles login and session tokens (slide 8).
+// Package auth handles login and session cookies (slide 8).
+//
+// After login the browser gets a random session ID in a cookie. The cookie is
+// HttpOnly, so JavaScript (and an XSS attack) can't read it, and SameSite, so
+// other sites can't make the browser send it. The server keeps the session,
+// so logout really ends it.
 package auth
 
 import (
@@ -8,7 +13,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -65,15 +69,52 @@ func (s *Service) UserForToken(token string) (string, bool) {
 	return sess.user, true
 }
 
+// CookieName is the session cookie. It says nothing about the app or the user.
+const CookieName = "session"
+
+// SetCookie sends the session token to the browser.
+func (s *Service) SetCookie(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     CookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(s.ttl.Seconds()),
+		HttpOnly: true,                 // JavaScript can't read it
+		SameSite: http.SameSiteLaxMode, // not sent on cross-site POSTs
+		Secure:   isHTTPS(r),           // only sent over HTTPS, when we have HTTPS
+	})
+}
+
+// Logout ends the session on the server and tells the browser to drop the cookie.
+func (s *Service) Logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(CookieName); err == nil {
+		s.mu.Lock()
+		delete(s.sessions, c.Value)
+		s.mu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r)})
+}
+
+// isHTTPS is true when the browser reached us over HTTPS, directly or through
+// a proxy that ends TLS. Local http://localhost stays usable for the demo.
+// ponytail: in production behind HTTPS, just set Secure: true.
+func isHTTPS(r *http.Request) bool {
+	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
 type ctxKey struct{}
 
-// Require rejects requests without a valid "Authorization: Bearer <token>"
-// header and puts the user into the request context.
+// Require rejects requests without a valid session cookie and puts the user
+// into the request context.
 func (s *Service) Require(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		user, valid := s.UserForToken(token)
-		if !ok || !valid {
+		c, err := r.Cookie(CookieName)
+		if err != nil {
+			http.Error(w, `{"error":"please log in"}`, http.StatusUnauthorized)
+			return
+		}
+		user, ok := s.UserForToken(c.Value)
+		if !ok {
 			http.Error(w, `{"error":"please log in"}`, http.StatusUnauthorized)
 			return
 		}
