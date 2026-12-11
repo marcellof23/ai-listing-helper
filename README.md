@@ -108,6 +108,20 @@ To show it in the browser: log in, open DevTools, go to Application, then Cookie
 
 Because the browser sends cookies by itself, the server also rejects cross-origin POST, PUT and DELETE (`http.NewCrossOriginProtection`, Go 1.25).
 
+### When the session ends
+
+| What happened | What the server does | What the user sees |
+|---|---|---|
+| No cookie at all | 401 `Please log in.` | The login form, no warning |
+| Cookie expired, made up or changed, or the server restarted | 401 with `"code": "session_ended"`, clears the cookie, logs it without the value | "Your session has ended… Please log in again." The unsaved draft is kept and is there again after login |
+| Logged out in another tab | Same as above on the next request | Same warning |
+| Logged in as someone else in another tab | Nothing: the new cookie is valid | When the user comes back to the tab: "you are now logged in as bob… Anything you save now belongs to bob" |
+| Logged in, but not allowed (bob edits alice's listing) | 403 | "you can only edit your own listings" |
+
+401 means "we don't know who you are", 403 means "we know who you are, and you can't do this". An expired session and a made-up one get the same answer on purpose: telling them apart would help someone guessing session IDs.
+
+To show it on stage: log in and type a title. In DevTools, go to Application, then Cookies, and change a few characters of the `session` value (DevTools can edit HttpOnly cookies; page JavaScript can't). Click Generate: the warning appears, the server log says `auth: unknown or expired session`, and after logging in again the title is still there. Request 7d in `requests.http` does the same without a browser. To show the tab warning, log in as alice in one tab, as bob in a second tab, then go back to the first tab.
+
 ## Too many requests demo
 
 There are two different limits, and the app handles each one differently:

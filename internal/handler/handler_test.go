@@ -65,8 +65,12 @@ func TestCookieSession(t *testing.T) {
 	if w := send(srv, "GET", "/api/me", "", nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("me without cookie: got %d, want 401", w.Code)
 	}
-	if w := send(srv, "GET", "/api/me", "", &http.Cookie{Name: auth.CookieName, Value: "made-up"}); w.Code != http.StatusUnauthorized {
-		t.Fatalf("me with a made-up cookie: got %d, want 401", w.Code)
+	w = send(srv, "GET", "/api/me", "", &http.Cookie{Name: auth.CookieName, Value: "made-up"})
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "session has ended") {
+		t.Fatalf("me with a made-up cookie: got %d %s, want 401 session ended", w.Code, w.Body)
+	}
+	if cs := w.Result().Cookies(); len(cs) != 1 || cs[0].MaxAge >= 0 {
+		t.Fatalf("a dead cookie should be cleared, got %+v", cs)
 	}
 
 	send(srv, "POST", "/api/logout", "", c)

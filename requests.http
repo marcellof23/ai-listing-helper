@@ -98,6 +98,12 @@ POST {{base}}/api/logout
 ### 7c. Who am I? 401 now, even if someone kept a copy of the old cookie
 GET {{base}}/api/me
 
+### 7d. A made-up or changed cookie: 401 with "code": "session_ended". The server
+# logs it (without the value) and sends Set-Cookie with Max-Age=0 to clear it.
+# @no-cookie-jar
+GET {{base}}/api/me
+Cookie: session=0000made-up0000
+
 ### 8. Calling Claude directly (what internal/llm/anthropic.go does for us)
 # Needs a real ANTHROPIC_API_KEY in .env. Use a throwaway key on stage.
 POST https://api.anthropic.com/v1/messages

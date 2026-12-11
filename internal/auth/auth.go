@@ -11,7 +11,9 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -106,20 +108,34 @@ type ctxKey struct{}
 
 // Require rejects requests without a valid session cookie and puts the user
 // into the request context.
+//
+// An expired, logged-out and made-up session all get the same answer on
+// purpose: telling them apart would help someone guessing session IDs.
 func (s *Service) Require(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(CookieName)
 		if err != nil {
-			http.Error(w, `{"error":"please log in"}`, http.StatusUnauthorized)
+			unauthorized(w, "", "Please log in.")
 			return
 		}
 		user, ok := s.UserForToken(c.Value)
 		if !ok {
-			http.Error(w, `{"error":"please log in"}`, http.StatusUnauthorized)
+			// Never log the cookie value: it is a password for that session.
+			log.Printf("auth: unknown or expired session from %s on %s %s", r.RemoteAddr, r.Method, r.URL.Path)
+			s.Logout(w, r) // tell the browser to stop sending the dead cookie
+			unauthorized(w, "session_ended", "Your session has ended. Please log in again.")
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, user)))
 	}
+}
+
+// unauthorized writes a 401. code lets the page tell "never logged in" from
+// "your session ended" without matching on message text.
+func unauthorized(w http.ResponseWriter, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 
 // User returns the logged-in user set by Require.

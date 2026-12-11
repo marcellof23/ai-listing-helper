@@ -33,6 +33,7 @@
 <header><strong>AI Listing Helper</strong><span><span id="who"></span> <button id="logout" class="secondary" hidden>Log out</button></span></header>
 <main>
   <section id="login-box">
+    <div id="session-warning" class="status fallback" role="alert" hidden></div>
     <h2>Log in</h2>
     <form id="login">
       <label for="username">Username</label>
@@ -86,6 +87,7 @@
 <script>
 const CATEGORIES = ["electronics", "fashion", "home", "books", "toys", "sports", "other"];
 const $ = (id) => document.getElementById(id);
+let currentUser = null;
 
 $("category").innerHTML = CATEGORIES.map(c => `<option>${c}</option>`).join("");
 
@@ -99,6 +101,7 @@ async function api(method, path, body) {
     body: body && JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && (currentUser || data.code === "session_ended")) sessionEnded();   // expired, logged out, or cookie changed
   if (!res.ok) {
     const err = new Error(data.error || "Request failed (" + res.status + ")");
     err.retryAfter = Number(res.headers.get("Retry-After")) || 0;   // set on 429
@@ -124,12 +127,44 @@ $("login").onsubmit = async (e) => {
 };
 
 function loggedIn(user) {
+  currentUser = user;
+  $("session-warning").hidden = true;
+  $("draft-status").hidden = true;
   $("who").textContent = "Logged in as " + user;
   $("logout").hidden = false;
   $("login-box").hidden = true;
   $("app").hidden = false;
   loadMine();
 }
+
+// The server said the session is gone. Send the user back to the login form,
+// but keep what they typed: the draft form is only hidden, not cleared.
+function sessionEnded() {
+  const hadDraft = currentUser !== null;
+  currentUser = null;
+  $("who").textContent = "";
+  $("logout").hidden = true;
+  $("app").hidden = true;
+  $("login-box").hidden = false;
+  show($("session-warning"), "fallback", "Your session has ended (it expired, or you logged out in another tab). Please log in again." +
+    (hadDraft ? " Your unsaved draft will still be there." : ""));
+}
+
+// Coming back to this tab? Another tab may have logged out, or logged in as
+// someone else (all tabs share one cookie). Check before the user saves.
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !currentUser) return;
+  const before = currentUser;
+  try {
+    const r = await api("GET", "/api/me");
+    if (r.user !== before) {
+      loggedIn(r.user);
+      show($("draft-status"), "fallback",
+        `Heads up: you are now logged in as ${r.user}, because someone logged in as ${r.user} in another tab. ` +
+        `Anything you save now belongs to ${r.user}, not ${before}.`);
+    }
+  } catch { /* a 401 already showed the session warning */ }
+});
 
 $("logout").onclick = async () => {
   await api("POST", "/api/logout");
