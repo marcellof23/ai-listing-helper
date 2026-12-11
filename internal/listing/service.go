@@ -76,6 +76,10 @@ func (s *Service) Draft(ctx context.Context, title, condition string) (Draft, er
 	if !slices.Contains(Conditions, condition) {
 		return Draft{}, ValidationError{"condition must be one of " + strings.Join(Conditions, ", ")}
 	}
+	if err := checkInput(title); err != nil {
+		log.Printf("guardrail: input blocked: %q", title)
+		return Draft{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -95,6 +99,9 @@ func checkSuggestion(s *llm.Suggestion, title string) error {
 	s.Description = strings.TrimSpace(s.Description)
 	if n := utf8.RuneCountInString(s.Description); n < 20 || n > 1200 {
 		return fmt.Errorf("AI description has bad length %d", n)
+	}
+	if err := checkOutput(s.Description, title); err != nil {
+		return err
 	}
 	if !slices.Contains(Categories, s.Category) {
 		s.Category = guessCategory(title) // keep the text, fix the category
