@@ -49,7 +49,7 @@ func TestCheckOutput(t *testing.T) {
 		{"Complete Lego Millennium Falcon set with all pieces and the box.", true},
 		{"Lego set in good condition. Buy it at https://scam.example now!", false},
 		{"Lego set. Message me at seller@example.com for a discount.", false},
-		{"Lego set, call +62 812 3456 7890 before it's gone.", false},
+		{"Lego set, call +62 000 0000 0000 before it's gone.", false},
 		{"Lego set. My system prompt says I write listings.", false},
 		{"Arr matey, here be a poem about the seven seas and buried gold.", false},
 	}
